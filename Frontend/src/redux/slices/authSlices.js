@@ -68,7 +68,10 @@ export const getCurrentUser = createAsyncThunk(
       const { data } = await axiosInstance.get('/auth/me');
       return data;
     } catch (err) {
-      return rejectWithValue(err.response?.data || err.message);
+      return rejectWithValue({
+        status: err.response?.status,
+        detail: err.response?.data?.detail || err.message
+      });
     }
   }
 );
@@ -144,6 +147,10 @@ export const confirmPasswordReset = createAsyncThunk(
 const initialState = {
   user: null,
   token: localStorage.getItem('accessToken') || null,
+  
+  // Starts as TRUE if a token exists in localStorage. 
+  // This prevents the router from redirecting to /login before /auth/me finishes.
+  isAuthChecking: !!localStorage.getItem('accessToken'), 
   isInitialized: !localStorage.getItem('accessToken'),
 
   // signup flow
@@ -166,7 +173,6 @@ const authSlice = createSlice({
     logout: (state) => {
       state.user = null;
       state.token = null;
-      state.isInitialized = true;
       state.pendingUser = null;
       state.emailVerified = false;
       state.phoneVerified = false;
@@ -208,9 +214,11 @@ const authSlice = createSlice({
       .addCase(loginUser.pending, (state) => {
         state.isLoading = true;
         state.error = null;
+        state.isAuthChecking = true;
       })
       .addCase(loginUser.fulfilled, (state, action) => {
         state.isLoading = false;
+        state.isAuthChecking = false;
         state.token = action.payload.access_token;
         localStorage.setItem('accessToken', action.payload.access_token);
 
@@ -221,31 +229,26 @@ const authSlice = createSlice({
       })
       .addCase(loginUser.rejected, (state, action) => {
         state.isLoading = false;
+        state.isAuthChecking = false;
         state.error = extractError(action.payload, 'Login failed');
       })
 
       // ---------- GET ME ----------
       .addCase(getCurrentUser.pending, (state) => {
         state.isLoading = true;
+        state.isAuthChecking = true;
       })
       .addCase(getCurrentUser.fulfilled, (state, action) => {
         state.isLoading = false;
-        state.isInitialized = true;
         // Normalize regardless of endpoint shape (id vs user_id, name vs full_name)
         state.user = normalizeUser(action.payload);
       })
       .addCase(getCurrentUser.rejected, (state, action) => {
         state.isLoading = false;
-        state.isInitialized = true;
         state.error = extractError(action.payload, 'Failed to fetch user');
-        // Only clear token if rejection was an explicit auth failure (401)
-        const payload = action.payload;
-        const isAuthError = payload?.status === 401 || (typeof payload === 'string' && payload.includes('401'));
-        if (isAuthError) {
-          state.token = null;
-          state.user = null;
-          localStorage.removeItem('accessToken');
-        }
+        state.token = null;
+        state.user = null;
+        localStorage.removeItem('accessToken');
       })
 
       // ---------- VERIFICATION STATUS ----------
