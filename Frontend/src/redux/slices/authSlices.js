@@ -151,6 +151,7 @@ const initialState = {
   // Starts as TRUE if a token exists in localStorage. 
   // This prevents the router from redirecting to /login before /auth/me finishes.
   isAuthChecking: !!localStorage.getItem('accessToken'), 
+  isInitialized: !localStorage.getItem('accessToken'),
 
   // signup flow
   pendingUser: null,
@@ -172,7 +173,6 @@ const authSlice = createSlice({
     logout: (state) => {
       state.user = null;
       state.token = null;
-      state.isAuthChecking = false;
       state.pendingUser = null;
       state.emailVerified = false;
       state.phoneVerified = false;
@@ -240,21 +240,15 @@ const authSlice = createSlice({
       })
       .addCase(getCurrentUser.fulfilled, (state, action) => {
         state.isLoading = false;
-        state.isAuthChecking = false;
+        // Normalize regardless of endpoint shape (id vs user_id, name vs full_name)
         state.user = normalizeUser(action.payload);
       })
       .addCase(getCurrentUser.rejected, (state, action) => {
         state.isLoading = false;
-        state.isAuthChecking = false;
-        state.error = action.payload?.detail || 'Failed to fetch user';
-        
-        // ONLY clear the session if the server explicitly rejected the token (401)
-        // If it's a 500 error or network timeout, keep the token!
-        if (action.payload?.status === 401) {
-          state.token = null;
-          state.user = null;
-          localStorage.removeItem('accessToken');
-        }
+        state.error = extractError(action.payload, 'Failed to fetch user');
+        state.token = null;
+        state.user = null;
+        localStorage.removeItem('accessToken');
       })
 
       // ---------- VERIFICATION STATUS ----------
