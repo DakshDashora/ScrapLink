@@ -36,6 +36,30 @@ _DOWNLOAD_LOCK = Lock()
 def _required_artifacts(feature_schema: Any) -> set[str]:
     if not isinstance(feature_schema, dict):
         raise ValueError("Model feature schema must be a JSON object")
+    if feature_schema.get("model_type") == "15-day-market-reference-lstm":
+        required = set(BASE_ARTIFACTS)
+        series = feature_schema.get("series")
+        if not isinstance(series, dict) or not series:
+            raise ValueError("Forecast feature schema has no series")
+        for series_id, definition in series.items():
+            if not isinstance(series_id, str) or not series_id:
+                raise ValueError("Forecast feature schema contains an invalid series")
+            if not isinstance(definition, dict):
+                raise ValueError("Forecast series definition must be an object")
+            model_file = definition.get("artifact_file")
+            scaler_file = definition.get("scaler_file")
+            if (
+                not isinstance(model_file, str)
+                or not re.fullmatch(r"forecast_[a-f0-9]{16}\.pt", model_file)
+            ):
+                raise ValueError("Forecast feature schema has an invalid model artifact")
+            if (
+                not isinstance(scaler_file, str)
+                or not re.fullmatch(r"scaler_[a-f0-9]{16}\.joblib", scaler_file)
+            ):
+                raise ValueError("Forecast feature schema has an invalid scaler artifact")
+            required.update((model_file, scaler_file))
+        return required
     materials = feature_schema.get("materials")
     if not isinstance(materials, dict) or not materials:
         return BASE_ARTIFACTS | LEGACY_MODEL_ARTIFACTS

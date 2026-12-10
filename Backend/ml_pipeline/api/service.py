@@ -33,6 +33,8 @@ from .schemas import (
     PredictionResponse,
     TrainingResponse,
     WeeklyAnalysisResponse,
+    ForecastResponse,
+    ForecastTrainingResponse,
     EmbeddingRequest,
     EmbeddingResponse,
     MatchRequest,
@@ -54,6 +56,7 @@ from ..jobs.collect_daily import run_collection
 from ..pipelines.run_pipeline import run_full_ml_data_pipeline
 from ..utils import ML_JOB_TOKEN
 from .predict_service import get_price_prediction
+from .forecast_service import get_forecast
 from ..matching.text_normalizer import build_matching_text
 from ..matching.embedding_engine import (
     generate_embedding,
@@ -126,6 +129,20 @@ def predict_price(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/forecast/{material}", response_model=ForecastResponse)
+def forecast_price(
+    material: str,
+    horizon: int = 15,
+    db: Session = Depends(get_db),
+) -> ForecastResponse:
+    try:
+        return ForecastResponse(**get_forecast(material, horizon, db=db))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (FileNotFoundError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/jobs/daily-ingestion", response_model=DailyIngestionResponse)
@@ -345,6 +362,39 @@ def train(
         raise HTTPException(status_code=500, detail="Training failed") from exc
     finally:
         lock.__exit__(None, None, None)
+
+
+@app.post("/jobs/train-forecast", response_model=ForecastTrainingResponse)
+def train_forecast(
+    _request: JobTriggerRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+    _: None = Depends(require_job_token),
+) -> ForecastTrainingResponse:
+    from ..training.forecast import retrain_forecast
+    try:
+    lock = job_lock(db, "train_forecast")
+    lock.__enter__()
+    except Exception as exc:
+    raise HTTPException(status_code=409, detail="Forecast training is already running") from exc
+    run = start_run(db, "train_forecast")
+    try:
+    sources = load_source_dataframes(db)
+    result = retrain_forecast(sources["reference"], db=db)
+    finish_run(
+        db,
+        run,
+        "succeeded",
+        details=result,
+        rows_read=len(sources["reference"]),
+        rows_written=len(result["series"]),
+    )
+    return ForecastTrainingResponse(**result)
+    except Exception as exc:
+    logger.exception("Forecast training failed for run %s", run.id)
+    finish_run(db, run, "failed", error_message=str(exc))
+    raise HTTPException(status_code=500, detail="Forecast training failed") from exc
+    finally:
+    lock.__exit__(None, None, None)
 
 
 @app.post("/jobs/export-trainable-dataset")
