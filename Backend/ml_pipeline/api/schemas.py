@@ -107,6 +107,27 @@ class TrainingResponse(StrictSchema):
     promotion: dict[str, Any] | None = None
 
 
+class ForecastResponse(StrictSchema):
+    status: Literal["available", "unavailable"]
+    reason: StrictStr | None = None
+    material: StrictStr
+    horizon: StrictInt = Field(ge=1, le=15)
+    forecast: list[dict[str, Any]] | None = None
+    currency: StrictStr | None = None
+    unit: StrictStr | None = None
+    source: StrictStr | None = None
+    series: StrictStr | None = None
+    model_version: StrictStr | None = None
+    is_guaranteed_transaction_price: bool | None = None
+
+
+class ForecastTrainingResponse(StrictSchema):
+    status: Literal["promoted", "skipped"]
+    reason: StrictStr | None = None
+    version: StrictStr | None = None
+    series: dict[str, Any]
+
+
 class JobStatusResponse(StrictSchema):
     run_id: StrictInt = Field(gt=0)
     job_type: StrictStr

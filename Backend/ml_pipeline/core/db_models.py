@@ -83,3 +83,15 @@ class ModelVersion(Base):
     metrics = Column(JSON, nullable=False)
     feature_schema = Column(JSON, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ForecastModelVersion(Base):
+    __tablename__ = "ml_forecast_model_registry"
+    id = Column(Integer, primary_key=True)
+    version = Column(String(96), nullable=False, unique=True, index=True)
+    is_active = Column(Boolean, nullable=False, default=False, index=True)
+    artifact_public_ids = Column(JSON, nullable=False)
+    artifact_checksums = Column(JSON, nullable=False)
+    metrics = Column(JSON, nullable=False)
+    feature_schema = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
