@@ -245,15 +245,25 @@ class TrustScoreRequest(BaseModel):
 class TrustScoreResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    status: Literal["success"]
-    indicator: str
-    is_unusual_pattern: bool
-    anomaly_score: float
+    status: Literal["success", "unavailable"]
+    reason: str | None = None
+    indicator: str | None = None
+    is_unusual_pattern: bool | None = None
+    anomaly_score: float | None = None
     confidence_level: str
     flags: list[str]
     buyer_guidance: str
     features_evaluated: dict[str, float]
-    model_version: str
+    model_version: str | None = None
+    training_source: str | None = None
+    trained_records_count: int | None = None
     estimate_type: str
     is_fraud_probability: bool
     disclaimer: str
+
+
+class TrustTrainingResponse(BaseModel):
+    status: Literal["trained"]
+    model_version: str
+    training_source: str
+    trained_records: int

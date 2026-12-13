@@ -17,7 +17,7 @@ from .feature_extractor import (
     extract_listing_features,
     to_feature_vector,
 )
-from .model import load_baseline_isolation_forest
+from .model import TrustModelUnavailable, load_baseline_isolation_forest
 
 logger = logging.getLogger(__name__)
 
@@ -86,10 +86,55 @@ def evaluate_listing_trust(
     X = np.array([vec], dtype=np.float64)
 
     # 2. Score with Isolation Forest
-    model, metadata = load_baseline_isolation_forest()
+    try:
+        model, metadata = load_baseline_isolation_forest()
+    except TrustModelUnavailable as exc:
+        logger.info("Trust scoring unavailable: %s", exc.reason)
+        return {
+            "status": "unavailable",
+            "reason": exc.reason,
+            "indicator": None,
+            "is_unusual_pattern": None,
+            "anomaly_score": None,
+            "confidence_level": "UNAVAILABLE",
+            "flags": [],
+            "buyer_guidance": "A verified marketplace trust model is not currently available.",
+            "features_evaluated": features,
+            "model_version": None,
+            "training_source": None,
+            "trained_records_count": None,
+            "estimate_type": "decision_support_anomaly_indicator",
+            "is_fraud_probability": False,
+            "disclaimer": (
+                "No trust indicator was generated because a verified model trained "
+                "on real marketplace data is unavailable."
+            ),
+        }
 
-    prediction = model.predict(X)[0]  # 1 = Normal, -1 = Anomaly
-    raw_score = model.score_samples(X)[0]  # Higher score = more normal; lower = more abnormal
+    try:
+        prediction = model.predict(X)[0]  # 1 = Normal, -1 = Anomaly
+        raw_score = model.score_samples(X)[0]  # Higher score = more normal; lower = more abnormal
+    except Exception:
+        logger.exception("Trust model inference failed")
+        return {
+            "status": "unavailable",
+            "reason": "model_inference_failed",
+            "indicator": None,
+            "is_unusual_pattern": None,
+            "anomaly_score": None,
+            "confidence_level": "UNAVAILABLE",
+            "flags": [],
+            "buyer_guidance": "A verified marketplace trust model is not currently available.",
+            "features_evaluated": features,
+            "model_version": metadata.get("model_version"),
+            "training_source": metadata.get("training_source"),
+            "trained_records_count": metadata.get("trained_records_count"),
+            "estimate_type": "decision_support_anomaly_indicator",
+            "is_fraud_probability": False,
+            "disclaimer": (
+                "No trust indicator was generated because model inference failed."
+            ),
+        }
 
     # Normalize raw score to a 0.0 - 1.0 anomaly index (0 = very normal, 1 = extreme outlier)
     # IsolationForest raw_scores typically range from -0.7 (severe anomaly) to -0.35 (dense normal)
@@ -125,6 +170,8 @@ def evaluate_listing_trust(
         "buyer_guidance": guidance,
         "features_evaluated": features,
         "model_version": metadata.get("model_version", "isoforest-v1.0.0"),
+        "training_source": metadata.get("training_source"),
+        "trained_records_count": metadata.get("trained_records_count"),
         "estimate_type": "decision_support_anomaly_indicator",
         "is_fraud_probability": False,
         "disclaimer": (
