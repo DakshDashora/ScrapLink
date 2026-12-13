@@ -1,13 +1,10 @@
-"""Baseline Isolation Forest model trainer and persistence module.
-
-Trains and versions a baseline Isolation Forest model using marketplace listing features.
-Adheres to Sprint 3 specifications: decision-support anomaly detection without
-claiming fraud probabilities.
-"""
+"""Isolation Forest training and loading for real marketplace listings."""
 
 from __future__ import annotations
 
 import json
+import math
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,119 +16,191 @@ from sklearn.ensemble import IsolationForest
 from .feature_extractor import FEATURE_NAMES, extract_listing_features, to_feature_vector
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
-MODEL_FILENAME = "isolation_forest_v1.joblib"
 METADATA_FILENAME = "metadata.json"
-MODEL_VERSION = "isoforest-v1.0.0-20261021"
+MODEL_VERSION_PREFIX = "isoforest-v1.1.0"
+MIN_REAL_TRAINING_RECORDS = int(
+    os.getenv("ML_TRUST_MIN_TRAINING_RECORDS", "20")
+)
+if MIN_REAL_TRAINING_RECORDS < 5:
+    raise ValueError("ML_TRUST_MIN_TRAINING_RECORDS must be at least 5")
+TRAINING_SOURCE = "scrap_listings"
 
 
-def get_default_seed_records() -> list[dict[str, Any]]:
-    """Representative marketplace listing dataset for training the baseline model."""
-    records = [
-        # Normal listings across various scrap metals and quantities
-        {"material_name": "MS Steel Scrap", "category": "Steel", "grade": "Heavy Melting", "asking_price": 35, "quantity": 5000, "unit": "kg", "description": "Clean heavy melting steel scrap", "location": {"city": "Mumbai", "state": "Maharashtra", "lat": 19.07, "lng": 72.87}},
-        {"material_name": "MS Turnings", "category": "Steel", "grade": "Light", "asking_price": 28, "quantity": 3000, "unit": "kg", "description": "Dry industrial turnings", "location": {"city": "Delhi", "state": "Delhi", "lat": 28.7, "lng": 77.1}},
-        {"material_name": "Steel Plates", "category": "Steel", "grade": "Industrial", "asking_price": 42, "quantity": 8000, "unit": "kg", "description": "Assorted cut plates", "location": {"city": "Bangalore", "state": "Karnataka", "lat": 12.97, "lng": 77.59}},
-        {"material_name": "SS 304 Scrap", "category": "Stainless Steel", "grade": "304", "asking_price": 120, "quantity": 1500, "unit": "kg", "description": "Tested 304 stainless steel pipes and sheet cuttings", "location": {"city": "Chennai", "state": "Tamil Nadu", "lat": 13.08, "lng": 80.27}},
-        {"material_name": "SS 316 Scrap", "category": "Stainless Steel", "grade": "316", "asking_price": 180, "quantity": 800, "unit": "kg", "description": "Non-magnetic SS 316 valves and scrap", "location": {"city": "Pune", "state": "Maharashtra", "lat": 18.52, "lng": 73.85}},
-        {"material_name": "Aluminium Extrusion", "category": "Aluminium", "grade": "6063", "asking_price": 145, "quantity": 2000, "unit": "kg", "description": "Clean architectural 6063 extrusions", "location": {"city": "Ahmedabad", "state": "Gujarat", "lat": 23.02, "lng": 72.57}},
-        {"material_name": "Aluminium Cans", "category": "Aluminium", "grade": "Mixed", "asking_price": 95, "quantity": 5000, "unit": "kg", "description": "Baled UBC cans ready for loading", "location": {"city": "Kolkata", "state": "West Bengal", "lat": 22.57, "lng": 88.36}},
-        {"material_name": "Aluminium Sheet", "category": "Aluminium", "grade": "Clean", "asking_price": 130, "quantity": 3500, "unit": "kg", "description": "Industrial clean sheet scrap", "location": {"city": "Hyderabad", "state": "Telangana", "lat": 17.38, "lng": 78.48}},
-        {"material_name": "Copper Wire Scrap", "category": "Copper", "grade": "#1 Bare Bright", "asking_price": 760, "quantity": 1000, "unit": "kg", "description": "Bright clean stripped copper wire", "location": {"city": "Mumbai", "state": "Maharashtra", "lat": 19.07, "lng": 72.87}},
-        {"material_name": "Copper Tubes", "category": "Copper", "grade": "#2 Copper", "asking_price": 710, "quantity": 1200, "unit": "kg", "description": "Clean plumbing tubes", "location": {"city": "Jaipur", "state": "Rajasthan", "lat": 26.91, "lng": 75.78}},
-        {"material_name": "Honey Brass Scrap", "category": "Brass", "grade": "Honey", "asking_price": 480, "quantity": 1500, "unit": "kg", "description": "Sanitary and industrial brass fittings", "location": {"city": "Jamnagar", "state": "Gujarat", "lat": 22.47, "lng": 70.06}},
-        {"material_name": "Zinc Dross", "category": "Zinc", "grade": "Die Cast", "asking_price": 240, "quantity": 2500, "unit": "kg", "description": "Galvanizing zinc dross", "location": {"city": "Kanpur", "state": "Uttar Pradesh", "lat": 26.44, "lng": 80.33}},
-        {"material_name": "Lead Battery Scrap", "category": "Lead", "grade": "Rains", "asking_price": 180, "quantity": 4000, "unit": "kg", "description": "Drained whole intact battery scrap", "location": {"city": "Delhi", "state": "Delhi", "lat": 28.7, "lng": 77.1}},
-        
-        # Variations with small price/qty noise to establish natural distribution
-        {"material_name": "MS Steel Scrap", "category": "Steel", "grade": "Heavy Melting", "asking_price": 37, "quantity": 12000, "unit": "kg", "description": "Factory demolition scrap", "location": {"city": "Nagpur", "state": "Maharashtra", "lat": 21.14, "lng": 79.08}},
-        {"material_name": "Aluminium Extrusion", "category": "Aluminium", "grade": "6063", "asking_price": 142, "quantity": 600, "unit": "kg", "description": "Window profile cuttings", "location": {"city": "Surat", "state": "Gujarat", "lat": 21.17, "lng": 72.83}},
-        {"material_name": "Copper Wire Scrap", "category": "Copper", "grade": "#1 Bare Bright", "asking_price": 780, "quantity": 500, "unit": "kg", "description": "High purity electric copper wire", "location": {"city": "Coimbatore", "state": "Tamil Nadu", "lat": 11.01, "lng": 76.95}},
-        {"material_name": "Honey Brass Scrap", "category": "Brass", "grade": "Honey", "asking_price": 465, "quantity": 2200, "unit": "kg", "description": "Heavy brass turnings and valves", "location": {"city": "Rajkot", "state": "Gujarat", "lat": 22.30, "lng": 70.80}},
-        
-        # Distinct anomalous patterns (for testing detection)
-        # Extreme low price (10 INR/kg for Copper - 98% discount)
-        {"material_name": "Copper Wire Scrap", "category": "Copper", "grade": "#1", "asking_price": 10, "quantity": 50000, "unit": "kg", "description": "Super cheap copper wire immediate cash only", "location": None},
-        # Extreme high price (500 INR/kg for MS Steel - 14x benchmark)
-        {"material_name": "MS Steel Scrap", "category": "Steel", "grade": "Light", "asking_price": 500, "quantity": 100, "unit": "kg", "description": "", "location": None},
-    ]
-    return records
+class TrustModelUnavailable(RuntimeError):
+    """Raised when a verified real-data trust model cannot be used."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _validated_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    validated = []
+    for record in records:
+        material = str(record.get("material_name") or "").strip()
+        try:
+            quantity = float(record.get("quantity"))
+        except (TypeError, ValueError):
+            continue
+        if not material or not math.isfinite(quantity) or quantity <= 0:
+            continue
+        price = record.get("asking_price")
+        if price is not None:
+            try:
+                price = float(price)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(price) or price < 0:
+                continue
+        validated.append({
+            **record,
+            "material_name": material,
+            "quantity": quantity,
+            "asking_price": price,
+            "unit": str(record.get("unit") or "kg"),
+        })
+    return validated
 
 
 def train_baseline_isolation_forest(
-    records: list[dict[str, Any]] | None = None,
+    records: list[dict[str, Any]],
     contamination: float = 0.10,
     random_state: int = 42,
 ) -> dict[str, Any]:
-    """Train the baseline Isolation Forest model and persist artifacts to disk."""
-    if not records or len(records) < 5:
-        records = get_default_seed_records()
-
-    vectors: list[list[float]] = []
-    for rec in records:
-        feats = extract_listing_features(
-            material_name=rec.get("material_name", ""),
-            asking_price=rec.get("asking_price"),
-            quantity=rec.get("quantity", 100),
-            unit=rec.get("unit", "kg"),
-            category=rec.get("category"),
-            grade=rec.get("grade"),
-            description=rec.get("description"),
-            location=rec.get("location"),
+    """Train and persist only from validated marketplace listing records."""
+    validated = _validated_records(records)
+    if len(validated) < MIN_REAL_TRAINING_RECORDS:
+        raise TrustModelUnavailable(
+            "insufficient_real_training_data",
+            f"At least {MIN_REAL_TRAINING_RECORDS} valid real listings are required; "
+            f"received {len(validated)}.",
         )
-        vectors.append(to_feature_vector(feats))
+    if not 0 < contamination <= 0.5:
+        raise ValueError("contamination must be greater than 0 and at most 0.5")
 
-    X = np.array(vectors, dtype=np.float64)
+    vectors = []
+    for record in validated:
+        features = extract_listing_features(
+            material_name=record["material_name"],
+            asking_price=record.get("asking_price"),
+            quantity=record["quantity"],
+            unit=record["unit"],
+            category=record.get("category"),
+            grade=record.get("grade"),
+            description=record.get("description"),
+            location=record.get("location"),
+        )
+        vectors.append(to_feature_vector(features))
 
-    # Train Isolation Forest
+    X = np.asarray(vectors, dtype=np.float64)
+    if X.shape != (len(validated), len(FEATURE_NAMES)) or not np.isfinite(X).all():
+        raise ValueError("Training features must be finite and match the feature schema")
+
     model = IsolationForest(
         n_estimators=100,
         contamination=contamination,
         random_state=random_state,
         n_jobs=-1,
-    )
-    model.fit(X)
+    ).fit(X)
 
-    # Persist artifact
+    version = f"{MODEL_VERSION_PREFIX}-{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}"
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-    model_path = ARTIFACTS_DIR / MODEL_FILENAME
-    joblib.dump(model, model_path)
+    model_path = ARTIFACTS_DIR / f"{version}.joblib"
+    metadata_path = ARTIFACTS_DIR / METADATA_FILENAME
+    temporary_model_path = model_path.with_suffix(".joblib.tmp")
+    temporary_metadata_path = metadata_path.with_suffix(".json.tmp")
 
     metadata = {
-        "model_version": MODEL_VERSION,
+        "model_version": version,
+        "artifact_filename": model_path.name,
         "algorithm": "IsolationForest",
         "contamination": contamination,
         "n_estimators": 100,
         "feature_names": FEATURE_NAMES,
-        "trained_records_count": len(records),
+        "trained_records_count": len(validated),
+        "training_source": TRAINING_SOURCE,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "status": "active",
         "purpose": "Decision-support listing anomaly detection",
     }
-    
-    meta_path = ARTIFACTS_DIR / METADATA_FILENAME
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(metadata, f, indent=2)
+
+    try:
+        joblib.dump(model, temporary_model_path)
+        temporary_metadata_path.write_text(
+            json.dumps(metadata, indent=2),
+            encoding="utf-8",
+        )
+        temporary_model_path.replace(model_path)
+        temporary_metadata_path.replace(metadata_path)
+    finally:
+        temporary_model_path.unlink(missing_ok=True)
+        temporary_metadata_path.unlink(missing_ok=True)
 
     return {
-        "status": "success",
-        "model_version": MODEL_VERSION,
-        "trained_records": len(records),
+        "status": "trained",
+        "model_version": version,
+        "training_source": TRAINING_SOURCE,
+        "trained_records": len(validated),
         "model_path": str(model_path),
-        "metadata_path": str(meta_path),
+        "metadata_path": str(metadata_path),
     }
 
 
 def load_baseline_isolation_forest() -> tuple[IsolationForest, dict[str, Any]]:
-    """Load the persisted Isolation Forest model and its metadata."""
-    model_path = ARTIFACTS_DIR / MODEL_FILENAME
-    meta_path = ARTIFACTS_DIR / METADATA_FILENAME
+    """Load only a model whose metadata proves it was trained on real listings."""
+    metadata_path = ARTIFACTS_DIR / METADATA_FILENAME
+    if not metadata_path.is_file():
+        raise TrustModelUnavailable(
+            "model_artifact_missing",
+            "A trained marketplace trust model is not available.",
+        )
 
-    if not model_path.exists() or not meta_path.exists():
-        # Train baseline if not yet present
-        train_baseline_isolation_forest()
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise TrustModelUnavailable(
+            "invalid_model_metadata",
+            "The marketplace trust model metadata is missing or invalid.",
+        ) from exc
 
-    model = joblib.load(model_path)
-    with open(meta_path, "r", encoding="utf-8") as f:
-        metadata = json.load(f)
+    if (
+        metadata.get("status") != "active"
+        or metadata.get("algorithm") != "IsolationForest"
+        or metadata.get("training_source") != TRAINING_SOURCE
+        or metadata.get("feature_names") != FEATURE_NAMES
+        or not isinstance(metadata.get("trained_records_count"), int)
+        or metadata["trained_records_count"] < MIN_REAL_TRAINING_RECORDS
+        or not isinstance(metadata.get("model_version"), str)
+        or not metadata["model_version"].startswith(MODEL_VERSION_PREFIX + "-")
+    ):
+        raise TrustModelUnavailable(
+            "unverified_model_artifact",
+            "The trust model is not verified as trained on sufficient real marketplace data.",
+        )
 
+    artifact_filename = metadata.get("artifact_filename")
+    if (
+        not isinstance(artifact_filename, str)
+        or Path(artifact_filename).name != artifact_filename
+        or not artifact_filename.startswith(MODEL_VERSION_PREFIX + "-")
+        or not artifact_filename.endswith(".joblib")
+    ):
+        raise TrustModelUnavailable(
+            "invalid_model_metadata",
+            "The trust model metadata has an invalid artifact reference.",
+        )
+    model_path = ARTIFACTS_DIR / artifact_filename
+    if not model_path.is_file():
+        raise TrustModelUnavailable(
+            "model_artifact_missing",
+            "The trained marketplace trust model artifact is missing.",
+        )
+
+    try:
+        model = joblib.load(model_path)
+    except Exception as exc:
+        raise TrustModelUnavailable(
+            "model_artifact_unreadable",
+            "The marketplace trust model artifact could not be loaded.",
+        ) from exc
     return model, metadata

@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db, init_database
@@ -42,6 +44,7 @@ from .schemas import (
     RankedMatchItem,
     TrustScoreRequest,
     TrustScoreResponse,
+    TrustTrainingResponse,
 )
 from ..etl.canonical import build_canonical_datasets
 from ..etl.analysis_reports import build_analytical_summary
@@ -66,6 +69,10 @@ from ..matching.embedding_engine import (
 )
 from ..matching.vector_matcher import rank_candidates
 from ..trust.trust_service import evaluate_listing_trust
+from ..trust.model import (
+    TrustModelUnavailable,
+    train_baseline_isolation_forest,
+)
 
 app = FastAPI(title="ScrapLink ML Pipeline Service", version="1.0.0")
 logger.info("ML FastAPI application object created")
@@ -372,29 +379,35 @@ def train_forecast(
 ) -> ForecastTrainingResponse:
     from ..training.forecast import retrain_forecast
     try:
-    lock = job_lock(db, "train_forecast")
-    lock.__enter__()
+        lock = job_lock(db, "train_forecast")
+        lock.__enter__()
     except Exception as exc:
-    raise HTTPException(status_code=409, detail="Forecast training is already running") from exc
+        raise HTTPException(
+            status_code=409,
+            detail="Forecast training is already running",
+        ) from exc
     run = start_run(db, "train_forecast")
     try:
-    sources = load_source_dataframes(db)
-    result = retrain_forecast(sources["reference"], db=db)
-    finish_run(
-        db,
-        run,
-        "succeeded",
-        details=result,
-        rows_read=len(sources["reference"]),
-        rows_written=len(result["series"]),
-    )
-    return ForecastTrainingResponse(**result)
+        sources = load_source_dataframes(db)
+        result = retrain_forecast(sources["reference"], db=db)
+        finish_run(
+            db,
+            run,
+            "succeeded",
+            details=result,
+            rows_read=len(sources["reference"]),
+            rows_written=len(result["series"]),
+        )
+        return ForecastTrainingResponse(**result)
     except Exception as exc:
-    logger.exception("Forecast training failed for run %s", run.id)
-    finish_run(db, run, "failed", error_message=str(exc))
-    raise HTTPException(status_code=500, detail="Forecast training failed") from exc
+        logger.exception("Forecast training failed for run %s", run.id)
+        finish_run(db, run, "failed", error_message=str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Forecast training failed",
+        ) from exc
     finally:
-    lock.__exit__(None, None, None)
+        lock.__exit__(None, None, None)
 
 
 @app.post("/jobs/export-trainable-dataset")
@@ -608,6 +621,61 @@ def score_listing_trust(
         benchmark_price=request.benchmark_price,
     )
     return TrustScoreResponse(**result)
+
+
+@app.post("/trust/train", response_model=TrustTrainingResponse)
+def train_trust_model(
+    db: Session = Depends(get_db),
+    _: None = Depends(require_job_token),
+) -> TrustTrainingResponse:
+    """Train the trust baseline from persisted marketplace listings only."""
+    try:
+        lock = job_lock(db, "trust_training")
+        lock.__enter__()
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail="Trust training is already running") from exc
+
+    try:
+        try:
+            rows = db.execute(text("""
+                SELECT
+                    listing.material_name,
+                    listing.asking_price,
+                    listing.quantity,
+                    listing.unit::text AS unit,
+                    category.name AS category,
+                    listing.grade,
+                    listing.description,
+                    listing.location
+                FROM scrap_listings AS listing
+                LEFT JOIN scrap_categories AS category
+                    ON category.id = listing.category_id
+            """)).mappings().all()
+        except SQLAlchemyError as exc:
+            logger.exception("Could not load marketplace listings for trust training")
+            raise HTTPException(
+                status_code=503,
+                detail="Marketplace listing data is unavailable for trust training",
+            ) from exc
+
+        try:
+            result = train_baseline_isolation_forest(
+                [dict(row) for row in rows]
+            )
+        except TrustModelUnavailable as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": exc.reason, "message": str(exc)},
+            ) from exc
+        except (OSError, ValueError) as exc:
+            logger.exception("Trust model training failed")
+            raise HTTPException(
+                status_code=500,
+                detail="Trust model training failed",
+            ) from exc
+        return TrustTrainingResponse(**result)
+    finally:
+        lock.__exit__(None, None, None)
 
 
 if __name__ == "__main__":
