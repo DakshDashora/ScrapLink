@@ -29,9 +29,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install reportlab matplotlib
 
-      - name: Generate November Monthly PDF Report
+      - name: Generate December Monthly PDF Report
         run: |
-          python generate_report.py month 2026-11
+          python generate_report.py month 2026-12
 
       - name: Find Generated PDF
         run: |
